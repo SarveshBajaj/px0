@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1308,14 +1310,14 @@ func TestEventStreamMultiplexesFeeds(t *testing.T) {
 	defer ts.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/stream?threads=1&review=1&thread="+id+"&thread=gone", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/stream?threads=1&thread="+id+"&thread=gone", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 
-	want := map[string]bool{"metrics": false, "threads:list": false, "thread:thread": false, "thread:deleted": false, "review:snapshot": false}
+	want := map[string]bool{"metrics": false, "threads:list": false, "thread:thread": false, "thread:deleted": false}
 	data := map[string]string{}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
@@ -1356,5 +1358,103 @@ func TestEventStreamMultiplexesFeeds(t *testing.T) {
 	}
 	if !strings.Contains(data["threads:list"], id) {
 		t.Fatalf("thread list should carry %s, got %s", id, data["threads:list"])
+	}
+}
+
+func TestAgentStartEditConcurrentOverlapAndCancelCleanup(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "app.go")
+	if err := os.WriteFile(file, []byte("package main\nfunc a() {}\nfunc b() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := writeHarness(t, "sleep 1\necho done\n")
+	s := agentServer(t, root, h)
+	defer s.EndStreams()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var succeeded []*agentJob
+	var busyCount int
+
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			job, err := s.threads.StartEdit([]agentBatchItem{{
+				Abs:         file,
+				Path:        "app.go",
+				L1:          1,
+				L2:          3,
+				Instruction: "edit lines",
+			}})
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				succeeded = append(succeeded, job)
+			} else if errors.Is(err, errAgentBusy) {
+				busyCount++
+			} else {
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if len(succeeded) != 1 || busyCount != workers-1 {
+		t.Fatalf("expected 1 success and %d busy, got %d successes and %d busy", workers-1, len(succeeded), busyCount)
+	}
+
+	// Deleting the running thread should immediately clean up tm.cancels[tid].
+	tid := succeeded[0].ThreadID
+	if !s.threads.Delete(tid) {
+		t.Fatalf("expected Delete(%q) to return true", tid)
+	}
+	s.threads.mu.Lock()
+	_, stillPresent := s.threads.cancels[tid]
+	s.threads.mu.Unlock()
+	if stillPresent {
+		t.Fatalf("tm.cancels[%q] leaked after Delete", tid)
+	}
+}
+
+func TestUnderstandingThreadsSeparated(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	s := agentServer(t, root, writeHarness(t, `printf 'ok\n'`))
+
+	code, m := agentPostJSON(t, s, "/api/threads/create", map[string]any{"message": "normal thread"})
+	if code != 200 {
+		t.Fatalf("create normal = %d %v", code, m)
+	}
+	normalID := m["id"].(string)
+	waitThreadIdle(t, s, normalID)
+
+	code, u := agentPostJSON(t, s, "/api/understanding/ask", map[string]any{"question": "How does main start?"})
+	if code != 200 {
+		t.Fatalf("ask understanding = %d %v", code, u)
+	}
+	uThread := u["thread"].(map[string]any)
+	uID := uThread["id"].(string)
+	if uThread["kind"] != "understanding" {
+		t.Fatalf("kind = %v, want understanding", uThread["kind"])
+	}
+	if uThread["title"] != "How does main start?" {
+		t.Fatalf("title = %v, want question as title", uThread["title"])
+	}
+	waitThreadIdle(t, s, uID)
+
+	// Default ListByKind("") excludes understanding threads
+	reg := s.threads.ListByKind("")
+	if len(reg) != 1 || reg[0].ID != normalID {
+		t.Fatalf("regular list = %+v, want only %s", reg, normalID)
+	}
+	// ListByKind("understanding") returns only understanding threads
+	und := s.threads.ListByKind("understanding")
+	if len(und) != 1 || und[0].ID != uID {
+		t.Fatalf("understanding list = %+v, want only %s", und, uID)
 	}
 }

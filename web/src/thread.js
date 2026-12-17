@@ -314,7 +314,7 @@ export function thrMd(src) {
           } else {
             if (listStack[listStack.length - 1].type !== type) {
               const popped = listStack.pop();
-              html += `</li></${popped.type}><${type}>`;
+              html += `</li></${popped.type}><${type}><li class="${taskInput ? 'thr-task-item' : ''}">` + taskInput + thrInline(itemText);
               listStack.push({ type, indent });
             } else {
               html += `</li><li class="${taskInput ? 'thr-task-item' : ''}">` + taskInput + thrInline(itemText);
@@ -429,16 +429,18 @@ function thrDrawList() {
 }
 
 function thrApplyList(next) {
+  const filtered = (next || []).filter(t => t.kind !== 'understanding');
   const was = new Map(thr.list.map(t => [t.id, t.running]));
-  thr.list = next;
+  thr.list = filtered;
   // A turn that just finished may have rewritten files under open tabs.
-  if (next.some(t => was.get(t.id) && !t.running && t.touched)) reloadWorkspace(null, 'Thread');
+  if (filtered.some(t => was.get(t.id) && !t.running && t.touched)) reloadWorkspace(null, 'Thread');
   thrDrawList();
 }
 
 function thrConnectList() {
   onStream('threads:list', thrApplyList);
   onStream('threads:summary', sm => {
+    if (sm?.kind === 'understanding') return;
     const next = thr.list.filter(t => t.id !== sm.id);
     next.push(sm);
     next.sort((a, b) => b.updated - a.updated);
@@ -735,6 +737,10 @@ export function initThreads() {
   });
   if (!thrEl.listView) return;
 
+  // Keep the dedicated threads right sidebar closed by default on startup.
+  document.body.classList.add('threads-hidden');
+  $('#btn-top-threads')?.classList.remove('active');
+
   setThreadHandler(newThread);
   registerAgentPicker({ el: $('.thr-compose'), harnessSelect: $('#thr-harness'), modelSelect: $('#thr-model') });
 
@@ -805,7 +811,7 @@ export function initThreads() {
           thr.cur = updated;
           thrRenderState();
           reloadWorkspace(null, 'Reverted turn #' + turnId);
-          showToast('Reverted turn #' + turnId, 'success', 2500);
+          showToast('✓', 'Reverted turn #' + turnId, 2500);
         })
         .catch(err => {
           rev.disabled = false;

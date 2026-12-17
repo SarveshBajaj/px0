@@ -32,7 +32,7 @@ import { initPRScope } from './prscope.js';
 import { initEditView } from './editview.js';
 import { initNewItem } from './newitem.js';
 import { initTips, startTipsAsync } from './tips.js';
-import { initReviewFlow } from './reviewflow.js';
+import { initModes } from './modes.js';
 
 // Initialize all subsystems
 initRenderer();
@@ -40,7 +40,7 @@ initTabs();
 initEditView();
 initNewItem();
 initTips();
-initReviewFlow();
+initModes();
 initCursor();
 initHover();
 initSelectionBar();

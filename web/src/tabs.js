@@ -9,7 +9,7 @@ import { pushHistory } from './history.js';
 import { warmLSP } from './lsp.js';
 import { loadOutline } from './outline.js';
 import { showPanel } from './panels.js';
-import { revealDir, treeEl } from './tree.js';
+import { revealDir, revealFile, treeEl } from './tree.js';
 import { clearLink } from './hover.js';
 import { clearFind } from './find.js';
 import { clearSelectAll } from './selbar.js';
@@ -42,8 +42,18 @@ function closeTabsForAction(action, index) {
   closeTabs(targets);
 }
 
+async function revealTabInExplorer(index) {
+  const tab = S.tabs[index];
+  if (!tab?.path) return;
+  await showPanel('files');
+  await revealFile(tab.path);
+}
+
 function openTabMenu(index, x, y) {
+  const tab = S.tabs[index];
   const actions = [
+    { action: 'reveal', label: 'Reveal in File Explorer', disabled: !tab?.path },
+    { separator: true },
     { action: 'close', label: 'Close', disabled: false },
     { action: 'all', label: 'Close All', disabled: false },
     { action: 'others', label: 'Close Others', disabled: S.tabs.length < 2 },
@@ -51,14 +61,21 @@ function openTabMenu(index, x, y) {
     { action: 'left', label: 'Close to the Left', disabled: index === 0 },
   ];
   tabMenu.replaceChildren();
-  for (const { action, label, disabled } of actions) {
+  for (const item of actions) {
+    if (item.separator) {
+      const sep = document.createElement('div');
+      sep.className = 'sel-menu-sep';
+      sep.setAttribute('role', 'separator');
+      tabMenu.append(sep);
+      continue;
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'sel-menu-item';
-    button.dataset.tabAction = action;
+    button.dataset.tabAction = item.action;
     button.setAttribute('role', 'menuitem');
-    button.textContent = label;
-    button.disabled = disabled;
+    button.textContent = item.label;
+    button.disabled = item.disabled;
     tabMenu.append(button);
   }
   tabMenuIndex = index;
@@ -200,7 +217,7 @@ export async function openFile(path, opts = {}) {
   }
   render();
   updateStatus();
-  if ($('#panel-outline')?.classList.contains('active')) loadOutline();
+  if ($('#pane-right-symbols')?.classList.contains('active')) loadOutline();
   if (push) pushHistory(path, line || d.cur);
   emit('tab:activated', { doc: d, prevDoc: prev });
 }
@@ -377,7 +394,7 @@ export async function reloadOpenTabs({ onlyIfChanged = false } = {}) {
     layout();
     vp.scrollTop = d.scrollTop;
     render();
-    if ($('#panel-outline')?.classList.contains('active')) loadOutline();
+    if ($('#pane-right-symbols')?.classList.contains('active')) loadOutline();
   }
 
   drawTabs();
@@ -565,7 +582,7 @@ export function switchTab(i) {
   drawTabs(); drawCrumbs(); layout();
   vp.scrollTop = S.tabs[i].scrollTop;
   render(); updateStatus();
-  if ($('#panel-outline')?.classList.contains('active')) loadOutline();
+  if ($('#pane-right-symbols')?.classList.contains('active')) loadOutline();
   pushHistory(S.tabs[i].path, S.tabs[i].cur);
   emit('tab:activated', { doc: S.tabs[i], prevDoc: prev });
 }
@@ -596,8 +613,13 @@ export function initTabs() {
     const button = e.target.closest('[data-tab-action]');
     if (!button || button.disabled) return;
     const index = tabMenuIndex;
+    const action = button.dataset.tabAction;
     closeTabMenu();
-    closeTabsForAction(button.dataset.tabAction, index);
+    if (action === 'reveal') {
+      revealTabInExplorer(index);
+      return;
+    }
+    closeTabsForAction(action, index);
   });
   $('#tabs').addEventListener('click', e => {
     closeTabMenu();
