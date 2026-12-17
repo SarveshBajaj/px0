@@ -148,7 +148,7 @@ export function initInspector() {
   on('tabs:cleared', syncOutlineTab);
   on('markdown:section-changed', ({ doc, line }) => {
     if (doc_() !== doc) return;
-    $('#right-symbols-list .md-outline-item').forEach(el => {
+    $$('#right-symbols-list .md-outline-item').forEach(el => {
       const selected = +el.dataset.n === line;
       el.classList.toggle('sel', selected);
       if (selected) el.setAttribute('aria-current', 'location'); else el.removeAttribute('aria-current');
